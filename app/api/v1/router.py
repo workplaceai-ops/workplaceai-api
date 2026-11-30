@@ -1,29 +1,12 @@
-
 from fastapi import APIRouter
-
-from app.modules.chat.router import router as chat_router
+from app.modules.auth.router import router as auth_router
 from app.modules.documents.router import router as documents_router
-
-from app.api.v1.dependencies import health_check
-
-
-api_router = APIRouter()
-
-api_router.add_api_route(
-    "/health",
-    health_check,
-    methods=["GET"],
-    tags=["health"],
-)
-
-api_router.include_router(
-    chat_router,
-    prefix="/chat",
-    tags=["chat"],
-)
-
-api_router.include_router(
-    documents_router,
-    prefix="/documents",
-    tags=["documents"],
-)
+from app.modules.chat.router import router as chat_router
+from app.modules.admin_router import router as admin_router
+router=APIRouter()
+router.include_router(auth_router,prefix='/auth',tags=['authentication'])
+router.include_router(documents_router,prefix='/documents',tags=['documents'])
+router.include_router(chat_router,prefix='/chat',tags=['employee chat'])
+router.include_router(admin_router,prefix='/admin',tags=['administration'])
+@router.get('/health',tags=['health'])
+def health(): return {'status':'ok'}
