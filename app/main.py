@@ -1,23 +1,67 @@
-from pathlib import Path
+"""FastAPI application entry point: initialises the backend and registers API routes."""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.api.v1.router import router
-from app.core.config import settings
-from app.db.session import Base, engine, SessionLocal
-from app.db.models import User
-from app.core.security import hash_password
-Base.metadata.create_all(bind=engine)
-Path(settings.upload_dir).mkdir(parents=True,exist_ok=True)
-def seed_admin():
-    db=SessionLocal()
+
+from app.api.v1 import document_routes
+from app.modules.document_processing import main as pipeline
+from app.modules.document_processing.models.processing_models import settings
+from app.modules.document_processing.services.file_service import root_dir
+from app.modules.document_processing.services.ollama_service import OllamaService, OllamaUnavailableError
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("workmind")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    root_dir().mkdir(parents=True, exist_ok=True)
+    recovered = pipeline.recover_interrupted_jobs()
+    if recovered:
+        log.warning("Marked %d interrupted job(s) as failed", recovered)
+    yield
+
+
+app = FastAPI(title="WorkMind API", version="1.0.0", description="Step 1: document processing", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(document_routes.router, prefix="/api/v1")
+
+
+@app.get("/api/health", tags=["health"])
+def health():
+    """Reports whether Ollama is reachable and whether the configured models are pulled."""
+    wanted = {
+        "qwen_1_content_audit": settings.qwen1_model,
+        "qwen_2_structure_audit": settings.qwen2_model,
+        "qwen_3_reconciliation": settings.qwen3_model,
+    }
+    client = OllamaService()
     try:
-        if not db.query(User).filter(User.email==settings.bootstrap_admin_email.lower()).first():
-            db.add(User(name='WorkMind Admin',email=settings.bootstrap_admin_email.lower(),password_hash=hash_password(settings.bootstrap_admin_password),role='admin',team=''))
-            db.commit()
-    finally: db.close()
-seed_admin()
-app=FastAPI(title=settings.app_name,version='1.0.0')
-app.add_middleware(CORSMiddleware,allow_origins=settings.cors_origins,allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
-app.include_router(router,prefix='/api/v1')
-@app.get('/')
-def root(): return {'application':settings.app_name,'docs':'/docs','api':'/api/v1'}
+        installed = set(client.list_models())
+        models = {
+            role: {"model": m, "installed": m in installed or f"{m}:latest" in installed}
+            for role, m in wanted.items()
+        }
+        return {"api": "ok", "ollama": {"available": True, "url": settings.ollama_base_url, "models": models}}
+    except OllamaUnavailableError:
+        return {
+            "api": "ok",
+            "ollama": {
+                "available": False,
+                "url": settings.ollama_base_url,
+                "models": {role: {"model": m, "installed": False} for role, m in wanted.items()},
+            },
+        }
+    finally:
+        client.close()
