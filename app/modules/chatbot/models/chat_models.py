@@ -17,7 +17,7 @@ class ChatSettings:
         env = os.environ.get
         # Models (served by Ollama)
         self.embedding_model = env("EMBEDDING_MODEL", "bge-m3")
-        self.chat_model = env("CHAT_MODEL", "qwen3:4b")
+        self.chat_model = env("CHAT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
         self.chat_temperature = float(env("CHAT_TEMPERATURE", "0.2"))
         self.chat_num_ctx = int(env("CHAT_NUM_CTX", "8192"))
         self.embed_batch_size = int(env("EMBED_BATCH_SIZE", "16"))
