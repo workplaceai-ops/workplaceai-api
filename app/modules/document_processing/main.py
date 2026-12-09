@@ -45,6 +45,14 @@ def recover_interrupted_jobs() -> int:
     """After a server restart, jobs left pending/running can never finish: mark them failed."""
     count = 0
     for status in file_service.list_documents():
+        if status.chat.state == "indexing":
+
+            def stop_indexing(s: JobStatus) -> None:
+                s.chat.state = "failed"
+                s.chat.error = "Interrupted by a server restart. Publish it again."
+
+            file_service.update_status(status.doc_id, stop_indexing)
+            count += 1
         if status.status in ("pending", "running"):
 
             def mutate(s: JobStatus) -> None:

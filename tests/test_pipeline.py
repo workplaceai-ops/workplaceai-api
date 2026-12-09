@@ -202,7 +202,7 @@ def test_full_pipeline(fake_heavy_parsers):
     fake = FakeOllama()
     status = pipeline.run_pipeline(doc_id, fake)
     assert status.status == "completed", [(s.key, s.status, s.error) for s in status.steps]
-    assert all(file_service.artifact_exists(doc_id, k) for k in file_service.ARTIFACT_PATHS)
+    assert all(file_service.artifact_exists(doc_id, k) for k in file_service.ARTIFACT_PATHS if k != "chunks")  # chunks = Phase 2 only
     # file names follow <document>_<process>.<ext>
     assert file_service.artifact_path(doc_id, "parser_1").name == "full_parser_1.json"
     assert file_service.artifact_path(doc_id, "final").name == "full_final_structured.json"
@@ -302,3 +302,23 @@ def test_api_validation_and_safety(client):
 def test_duplicate_names_get_unique_ids():
     a, b = make_doc("Dup.pdf"), make_doc("Dup.pdf")
     assert a != b and b.startswith("Dup")
+
+
+def test_pymupdf_on_realistic_runbook():
+    """Regression: bullets must not become headings and a 3-page running header must be stripped."""
+    from pathlib import Path
+
+    data = (Path(__file__).parent / "sample_docs" / "Build_and_Release_Runbook.pdf").read_bytes()
+    doc_id = pipeline.submit_document("Runbook.pdf", data, UserInfo(document_type="Manual / SOP"))
+    out = PyMuPDFParser().parse(load_combined_input(doc_id))
+    titles = [s["title"] for s in out["sections"]]
+    assert titles[0] == "Build and Release Runbook" and "Preamble" not in titles  # header not leaked
+    assert not any(t.strip() in {"•", "-", "–"} for t in titles)
+    assert [t for t in titles if t[:2] in ("1.", "2.", "3.", "4.", "5.", "6.", "7.")] == [
+        "1. Purpose and Scope", "2. Prerequisites", "2.1 Server requirements", "2.2 Required software",
+        "3. Taking a Build", "3.1 Pull the latest code", "3.2 Install dependencies", "3.3 Build the client",
+        "4. Deploying the Release", "4.1 Restart the API", "4.2 Verify the release", "5. Troubleshooting",
+        "6. Rollback", "7. Contacts"]
+    software = next(s for s in out["sections"] if s["title"] == "2.2 Required software")
+    assert "• Python 3.11 or newer with the venv module" in software["content"]
+    assert "ACME Engineering" not in "".join(s["content"] for s in out["sections"])

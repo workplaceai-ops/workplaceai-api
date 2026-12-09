@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional, Type, TypeVar
+from typing import Any, Iterator, Optional, Type, TypeVar
 
 import httpx
 from pydantic import BaseModel
@@ -89,6 +89,84 @@ class OllamaService:
         if not content.strip():
             raise OllamaError(f"Model '{model}' returned an empty reply")
         return content
+
+    # --------------------------------------------------------------- embeddings
+    def embed(self, model: str, texts: list[str]) -> list[list[float]]:
+        """Embed ``texts`` with an Ollama embedding model (e.g. bge-m3). One vector per text."""
+        if not texts:
+            return []
+        try:
+            resp = self._client.post("/api/embed", json={"model": model, "input": texts})
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise OllamaUnavailableError(f"Cannot reach Ollama at {self.base_url}") from exc
+        except httpx.TimeoutException as exc:
+            raise OllamaError(f"Ollama timed out while embedding (model '{model}')") from exc
+        except httpx.HTTPError as exc:
+            raise OllamaError(f"Ollama request failed: {exc}") from exc
+        if resp.status_code == 404:
+            raise OllamaError(f"Embedding model '{model}' was not found in Ollama. Run: ollama pull {model}")
+        if resp.status_code >= 400:
+            raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {resp.text[:300]}")
+        try:
+            vectors = resp.json().get("embeddings") or []
+        except ValueError as exc:
+            raise OllamaError("Ollama returned a non-JSON HTTP body") from exc
+        if len(vectors) != len(texts) or not all(vectors):
+            raise OllamaError(f"Model '{model}' returned {len(vectors)} embeddings for {len(texts)} texts")
+        return vectors
+
+    # ------------------------------------------------------------ streaming chat
+    def chat_stream(
+        self,
+        model: str,
+        messages: list[dict[str, str]],
+        *,
+        temperature: float = 0.2,
+        num_ctx: Optional[int] = None,
+        think: bool = False,
+    ) -> Iterator[str]:
+        """Yield the model's reply piece by piece. ``think=False`` turns off Qwen3's reasoning mode."""
+        options: dict[str, Any] = {"temperature": temperature}
+        if num_ctx:
+            options["num_ctx"] = num_ctx
+        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True, "options": options}
+        send_think = True
+        for _attempt in range(2):
+            if send_think:
+                payload["think"] = think
+            else:
+                payload.pop("think", None)
+            try:
+                with self._client.stream("POST", "/api/chat", json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = resp.read().decode("utf-8", "replace")[:300]
+                        if resp.status_code == 404:
+                            raise OllamaError(f"Model '{model}' was not found in Ollama. Run: ollama pull {model}")
+                        if resp.status_code == 400 and send_think and "think" in body.lower():
+                            send_think = False  # an older Ollama that rejects the field: retry without it
+                            continue
+                        raise OllamaError(f"Ollama returned HTTP {resp.status_code}: {body}")
+                    for line in resp.iter_lines():
+                        if not line.strip():
+                            continue
+                        try:
+                            data = json.loads(line)
+                        except ValueError:
+                            continue
+                        if data.get("error"):
+                            raise OllamaError(str(data["error"])[:300])
+                        piece = (data.get("message") or {}).get("content", "")
+                        if piece:
+                            yield piece
+                        if data.get("done"):
+                            return
+                    return
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                raise OllamaUnavailableError(f"Cannot reach Ollama at {self.base_url}") from exc
+            except httpx.TimeoutException as exc:
+                raise OllamaError(f"Ollama timed out (model '{model}')") from exc
+            except httpx.HTTPError as exc:
+                raise OllamaError(f"Ollama request failed: {exc}") from exc
 
     def chat_validated(
         self,

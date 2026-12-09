@@ -7,6 +7,8 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Uploa
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 
+from app.modules.chatbot import main as chatbot
+from app.modules.chatbot.models.chat_models import ChatError
 from app.modules.document_processing import main as pipeline
 from app.modules.document_processing.input_manager import InputError
 from app.modules.document_processing.models.processing_models import UserInfo, settings
@@ -25,6 +27,18 @@ MEDIA_TYPES = {
     ".txt": "text/plain",
     ".md": "text/markdown",
 }
+
+
+def _remove_from_chatbot(doc_id: str, status) -> None:
+    """Reprocessing or deleting changes/removes the verified content, so it must leave the chatbot first.
+    If Qdrant cannot be reached we stop, rather than leave stale answers behind."""
+    if status.chat.state == "indexing":
+        raise HTTPException(409, "This document is being published to the chatbot; wait for it to finish.")
+    if status.chat.state != "none":
+        try:
+            chatbot.unindex_document(doc_id)
+        except ChatError as exc:
+            raise HTTPException(503, f"Could not remove the document from the chatbot first: {exc}")
 
 
 def _status_or_404(doc_id: str):
@@ -102,6 +116,7 @@ def reprocess_document(doc_id: str, background_tasks: BackgroundTasks):
     status = _status_or_404(doc_id)
     if status.status in ("pending", "running"):
         raise HTTPException(409, "This document is already being processed")
+    _remove_from_chatbot(doc_id, status)
     pipeline.mark_for_rerun(doc_id)
     background_tasks.add_task(pipeline.run_pipeline, doc_id)
     return file_service.read_status(doc_id).model_dump(mode="json")
@@ -112,4 +127,5 @@ def delete_document(doc_id: str):
     status = _status_or_404(doc_id)
     if status.status in ("pending", "running"):
         raise HTTPException(409, "Cannot delete a document while it is being processed")
+    _remove_from_chatbot(doc_id, status)
     file_service.delete_document(doc_id)

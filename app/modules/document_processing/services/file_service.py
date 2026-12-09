@@ -9,6 +9,7 @@ Layout (matches the agreed storage structure):
         audits/           <doc_id>_structure_audit.json, <doc_id>_content_audit.json
         comparison/       <doc_id>_discrepancy_report.json
         final/            <doc_id>_final_structured.json
+        chunks/           <doc_id>_chunks.json        (Phase 2, created when published to the chatbot)
         status.json       (job/step tracking used by the API and the UI)
 """
 from __future__ import annotations
@@ -34,8 +35,9 @@ ARTIFACT_PATHS: dict[str, tuple[str, str]] = {
     "content_audit": ("audits", "content_audit.json"),
     "discrepancy_report": ("comparison", "discrepancy_report.json"),
     "final": ("final", "final_structured.json"),
+    "chunks": ("chunks", "chunks.json"),  # Phase 2: chatbot chunks built from the final JSON
 }
-SUBDIRS = ("input", "parser_outputs", "original_content", "audits", "comparison", "final")
+SUBDIRS = ("input", "parser_outputs", "original_content", "audits", "comparison", "final", "chunks")
 # Artifacts that are re-created on every run (everything except the user's inputs).
 OUTPUT_ARTIFACTS = [k for k in ARTIFACT_PATHS if k != "user_info"]
 

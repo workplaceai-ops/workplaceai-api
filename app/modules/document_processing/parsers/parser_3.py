@@ -7,6 +7,7 @@ of the three parsers. PDF only.
 """
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import Optional
 from ..models.processing_models import CombinedInput, ParserUnsupportedError
 from . import BaseParser, ExtractedContent, SectionBuilder
 
+BULLETS = {"•", "◦", "▪", "▫", "●", "○", "■", "□", "–", "—", "-", "·", "‣", "⁃"}
 PAGE_NUMBER = re.compile(r"^(?:page\s+)?\d{1,4}(?:\s*(?:of|/)\s*\d{1,4})?$", re.I)
 EXPLICIT_PAGE = re.compile(r"^page\s+\d", re.I)
 _PAGE_TOKEN = re.compile(r"\bpage\s+\d+(?:\s*(?:of|/)\s*\d+)?", re.I)
@@ -87,7 +89,25 @@ class PyMuPDFParser(BaseParser):
                         )
                     )
                     first = False
-        return lines
+        return self._join_bullets(lines)
+
+    @staticmethod
+    def _join_bullets(lines: list[Line]) -> list[Line]:
+        """PDFs often draw the bullet glyph as its own text run. Glue it to the text on the same row."""
+        out: list[Line] = []
+        for i, ln in enumerate(lines):
+            nxt = lines[i + 1] if i + 1 < len(lines) else None
+            if (
+                ln.text in BULLETS
+                and nxt is not None
+                and nxt.page == ln.page
+                and abs(nxt.y0 - ln.y0) <= max(3.0, ln.size * 0.6)
+            ):
+                nxt.text = f"{ln.text} {nxt.text}"
+                nxt.blank_before = nxt.blank_before or ln.blank_before
+                continue
+            out.append(ln)
+        return out
 
     def _drop_noise(self, doc, lines: list[Line]) -> tuple[list[Line], int]:
         """Remove running headers/footers (repeated in the page margins) and page numbers."""
@@ -99,7 +119,7 @@ class PyMuPDFParser(BaseParser):
             return ln.y1 <= h * self.EDGE_FRACTION or ln.y0 >= h * (1 - self.EDGE_FRACTION)
 
         repeated: set[str] = set()
-        if n_pages >= 4:
+        if n_pages >= 3:
             per_page: dict[int, set[str]] = {}
             for ln in lines:
                 if in_margin(ln) and len(ln.text) <= 90:
@@ -107,7 +127,7 @@ class PyMuPDFParser(BaseParser):
             seen: Counter[str] = Counter()
             for keys in per_page.values():
                 seen.update(keys)
-            repeated = {k for k, v in seen.items() if v >= max(3, int(n_pages * 0.6))}
+            repeated = {k for k, v in seen.items() if v >= max(3, math.ceil(n_pages * 0.6))}
 
         kept: list[Line] = []
         removed = 0
@@ -136,8 +156,10 @@ class PyMuPDFParser(BaseParser):
 
         for ln in lines:
             text = ln.text
-            if not text or len(text) > 160:
-                continue
+            if not text or len(text) > 160 or sum(c.isalnum() for c in text) < 2:
+                continue  # empty, too long, or just symbols/bullets
+            if text[0] in BULLETS and text[1:2] == " ":
+                continue  # a bullet list item is body text, never a heading
             key = self._norm_title(text)
             if key in toc:
                 ln.level = toc[key]

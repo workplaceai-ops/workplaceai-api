@@ -372,6 +372,16 @@ class StepStatus(BaseModel):
     message: Optional[str] = None
 
 
+class ChatIndexStatus(BaseModel):
+    """Whether the document's final JSON is published to the employee chatbot (Phase 2)."""
+
+    state: Literal["none", "indexing", "indexed", "failed"] = "none"
+    chunks: int = 0
+    indexed_at: Optional[str] = None
+    embedding_model: Optional[str] = None
+    error: Optional[str] = None
+
+
 class JobStatus(BaseModel):
     doc_id: str
     status: JobState = "pending"
@@ -383,6 +393,7 @@ class JobStatus(BaseModel):
     steps: list[StepStatus] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     error: Optional[str] = None
+    chat: ChatIndexStatus = Field(default_factory=ChatIndexStatus)
 
 
 def new_steps() -> list[StepStatus]:
